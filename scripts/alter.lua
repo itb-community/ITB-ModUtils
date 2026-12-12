@@ -75,7 +75,7 @@ function modApiExtHooks:trackAndUpdatePawns(mission)
 					-- while most skills are not instant, leap and dash skills are problematic
 					-- as undo state changes at the same time as a move
 					-- So it has to be the 'undo move' option.
-					if pd.undoPossible and not undo and pd.loc ~= p and pawn:IsActive() then
+					if pd.undoPossible and not undo and pd.loc ~= p and pawn:IsActive() and not pawn:IsBusy() then
 						self.dialog:triggerRuledDialog("MoveUndo", { main = id })
 						modApiExt_internal.firePawnUndoMoveHooks(mission, pawn, pd.loc)
 					end
@@ -458,7 +458,7 @@ local function installSkillBuildPawnFix()
 	local oldFire = modApiExt_internal.fireSkillBuildHooks
 	modApiExt_internal.fireSkillBuildHooks = function(mission, pawn, weaponId, p1, p2, skillFx)
 		if Board and p1 then
-			pawn = Board:GetPawn(p1) or pawn
+			pawn = ( pawn and pawn.GetOrigin and pawn:GetOrigin() == p1 and pawn ) or Board:GetPawn(p1) or pawn
 		end
 		return oldFire(mission, pawn, weaponId, p1, p2, skillFx)
 	end
@@ -466,7 +466,7 @@ local function installSkillBuildPawnFix()
 	local oldFinalFire = modApiExt_internal.fireFinalEffectBuildHooks
 	modApiExt_internal.fireFinalEffectBuildHooks = function(mission, pawn, weaponId, p1, p2, p3, skillFx)
 		if Board and p1 then
-			pawn = Board:GetPawn(p1) or pawn
+			pawn = ( pawn and pawn.GetOrigin and pawn:GetOrigin() == p1 and pawn ) or Board:GetPawn(p1) or pawn
 		end
 		return oldFinalFire(mission, pawn, weaponId, p1, p2, p3, skillFx)
 	end
@@ -485,7 +485,7 @@ local function modApiExtGetSkillEffect(self, p1, p2, ...)
 	p1 = p1 or Point(-1,-1)
 	p2 = p2 or Point(-1,-1)
 
-	local pawn = Board:GetPawn(p1)
+	local pawn = ( Pawn and Pawn.GetOrigin and Pawn:GetOrigin() == p1 and Pawn ) or Board:GetPawn(p1)
 	local pawnId = pawn and pawn:GetId() or -1
 
 	modApiExt_internal.nestedCall_GetSkillEffect = true
@@ -493,62 +493,64 @@ local function modApiExtGetSkillEffect(self, p1, p2, ...)
 	local skillFx = fn(self, p1, p2, ...)
 	modApiExt_internal.nestedCall_GetSkillEffect = false
 
-	modApiExt_internal.fireSkillBuildHooks(
-		modApiExt_internal.mission,
-		pawn, self.__Id, p1, p2, skillFx
-	)
+	if pawn then
+		modApiExt_internal.fireSkillBuildHooks(
+			modApiExt_internal.mission,
+			pawn, self.__Id, p1, p2, skillFx
+		)
 
-	if not skillFx.effect:empty() then
-		local fx = SkillEffect()
-		local effects = extract_table(skillFx.effect)
+		if not skillFx.effect:empty() then
+			local fx = SkillEffect()
+			local effects = extract_table(skillFx.effect)
 
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireSkillStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString()
-		))
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireSkillStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString()
+			))
 
-		for _, e in pairs(effects) do
-			fx.effect:push_back(e)
+			for _, e in pairs(effects) do
+				fx.effect:push_back(e)
+			end
+
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireSkillEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString()
+			))
+
+			if
+				self == Prime_Punchmech    or
+				self == Prime_Punchmech_A  or
+				self == Prime_Punchmech_B  or
+				self == Prime_Punchmech_AB
+			then
+				-- Add a dummy damage instance to fix Ramming Speed
+				-- achievement being incorrectly granted
+				fx:AddDamage(SpaceDamage(GetProjectileEnd(p1, p2)))
+			end
+
+			skillFx.effect = fx.effect
 		end
 
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireSkillEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString()
-		))
+		if not skillFx.q_effect:empty() then
+			local fx = SkillEffect()
+			local effects = extract_table(skillFx.q_effect)
 
-		if
-			self == Prime_Punchmech    or
-			self == Prime_Punchmech_A  or
-			self == Prime_Punchmech_B  or
-			self == Prime_Punchmech_AB
-		then
-			-- Add a dummy damage instance to fix Ramming Speed
-			-- achievement being incorrectly granted
-			fx:AddDamage(SpaceDamage(GetProjectileEnd(p1, p2)))
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireQueuedSkillStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString()
+			))
+
+			for _, e in pairs(effects) do
+				fx.effect:push_back(e)
+			end
+
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireQueuedSkillEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString()
+			))
+
+			skillFx.q_effect = fx.effect
 		end
-
-		skillFx.effect = fx.effect
-	end
-
-	if not skillFx.q_effect:empty() then
-		local fx = SkillEffect()
-		local effects = extract_table(skillFx.q_effect)
-
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireQueuedSkillStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString()
-		))
-
-		for _, e in pairs(effects) do
-			fx.effect:push_back(e)
-		end
-
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireQueuedSkillEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString()
-		))
-
-		skillFx.q_effect = fx.effect
 	end
 
 	return skillFx
@@ -564,7 +566,7 @@ local function modApiExtGetFinalEffect(self, p1, p2, p3, ...)
 	p2 = p2 or Point(-1,-1)
 	p3 = p3 or Point(-1,-1)
 	
-	local pawn = Board:GetPawn(p1)
+	local pawn = ( Pawn and Pawn.GetOrigin and Pawn:GetOrigin() == p1 and Pawn ) or Board:GetPawn(p1)
 	local pawnId = pawn and pawn:GetId() or -1
 
 	modApiExt_internal.nestedCall_GetFinalEffect = true
@@ -572,51 +574,53 @@ local function modApiExtGetFinalEffect(self, p1, p2, p3, ...)
 	local skillFx = fn(self, p1, p2, p3, ...)
 	modApiExt_internal.nestedCall_GetFinalEffect = false
 
-	modApiExt_internal.fireFinalEffectBuildHooks(
-		modApiExt_internal.mission,
-		pawn, self.__Id, p1, p2, p3, skillFx
-	)
+	if pawn then
+		modApiExt_internal.fireFinalEffectBuildHooks(
+			modApiExt_internal.mission,
+			pawn, self.__Id, p1, p2, p3, skillFx
+		)
 
-	if not skillFx.effect:empty() then
-		local fx = SkillEffect()
-		local effects = extract_table(skillFx.effect)
+		if not skillFx.effect:empty() then
+			local fx = SkillEffect()
+			local effects = extract_table(skillFx.effect)
 
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireFinalEffectStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
-		))
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireFinalEffectStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
+			))
 
-		for _, e in pairs(effects) do
-			fx.effect:push_back(e)
+			for _, e in pairs(effects) do
+				fx.effect:push_back(e)
+			end
+
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireFinalEffectEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
+			))
+
+			skillFx.effect = fx.effect
 		end
 
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireFinalEffectEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
-		))
+		if not skillFx.q_effect:empty() then
+			local fx = SkillEffect()
+			local effects = extract_table(skillFx.q_effect)
 
-		skillFx.effect = fx.effect
-	end
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireQueuedFinalEffectStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
+			))
 
-	if not skillFx.q_effect:empty() then
-		local fx = SkillEffect()
-		local effects = extract_table(skillFx.q_effect)
+			for _, e in pairs(effects) do
+				fx.effect:push_back(e)
+			end
 
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireQueuedFinalEffectStartHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
-		))
+			fx:AddScript(string.format(
+				"modApiExt_internal.fireQueuedFinalEffectEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
+				pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
+			))
 
-		for _, e in pairs(effects) do
-			fx.effect:push_back(e)
+			skillFx.q_effect = fx.effect
 		end
-
-		fx:AddScript(string.format(
-			"modApiExt_internal.fireQueuedFinalEffectEndHooks(modApiExt_internal.mission, Board:GetPawn(%s), %q, %s, %s, %s)",
-			pawnId, self.__Id, p1:GetString(), p2:GetString(), p3:GetString()
-		))
-
-		skillFx.q_effect = fx.effect
 	end
 
 	return skillFx
@@ -629,16 +633,19 @@ local function modApiExtGetTargetArea(self, p, ...)
 	end
 
 	p = p or Point(-1,-1)
+	local pawn = ( Pawn and Pawn.GetOrigin and Pawn:GetOrigin() == p and Pawn ) or Board:GetPawn(p)
 
 	modApiExt_internal.nestedCall_GetTargetArea = true
 	local fn = _G[self.__Id].GetTargetArea
 	local targetArea = fn(self, p, ...)
 	modApiExt_internal.nestedCall_GetTargetArea = false
 
-	modApiExt_internal.fireTargetAreaBuildHooks(
-		modApiExt_internal.mission,
-		Board:GetPawn(p), self.__Id, p, targetArea
-	)
+	if pawn then
+		modApiExt_internal.fireTargetAreaBuildHooks(
+			modApiExt_internal.mission,
+			pawn, self.__Id, p, targetArea
+		)
+	end
 
 	return targetArea
 end
@@ -651,16 +658,19 @@ local function modApiExtGetSecondTargetArea(self, p1, p2, ...)
 
 	p1 = p1 or Point(-1,-1)
 	p2 = p2 or Point(-1,-1)
+	local pawn = ( Pawn and Pawn.GetOrigin and Pawn:GetOrigin() == p1 and Pawn ) or Board:GetPawn(p1)
 	
 	modApiExt_internal.nestedCall_GetSecondTargetArea = true
 	local fn = _G[self.__Id].GetSecondTargetArea
 	local targetArea = fn(self, p1, p2, ...)
 	modApiExt_internal.nestedCall_GetSecondTargetArea = false
 
-	modApiExt_internal.fireSecondTargetAreaBuildHooks(
-		modApiExt_internal.mission,
-		Board:GetPawn(p1), self.__Id, p1, p2, targetArea
-	)
+	if pawn then
+		modApiExt_internal.fireSecondTargetAreaBuildHooks(
+			modApiExt_internal.mission,
+			pawn, self.__Id, p1, p2, targetArea
+		)
+	end
 
 	return targetArea
 end
